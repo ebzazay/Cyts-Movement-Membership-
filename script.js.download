@@ -1,0 +1,224 @@
+const membershipForm = document.querySelector("#membership-form");
+const membershipMessage = document.querySelector("#form-message");
+const membershipSubmit = document.querySelector("#membership-submit");
+const membershipHeading = document.querySelector("#membership-heading");
+const registrationSuccess = document.querySelector("#registration-success");
+const photoInput = document.querySelector("#photo-input");
+const photoPreview = document.querySelector("#photo-preview");
+const photoPlaceholder = document.querySelector("#photo-placeholder");
+const photoStatus = document.querySelector("#photo-status");
+const changePhotoButton = document.querySelector("#change-photo");
+const removePhotoButton = document.querySelector("#remove-photo");
+
+const storageBucket = "membership-photos";
+const tableName = "membership_submissions";
+const maxPhotoSize = 5 * 1024 * 1024;
+const allowedPhotoTypes = new Set(["image/jpeg", "image/png", "image/webp"]);
+
+let supabaseClient;
+let selectedPhoto = null;
+let previewObjectUrl = null;
+
+function showMessage(text, isError) {
+  membershipMessage.textContent = text;
+  membershipMessage.classList.toggle("is-error", isError);
+}
+
+function releasePhotoPreview() {
+  if (previewObjectUrl) {
+    URL.revokeObjectURL(previewObjectUrl);
+    previewObjectUrl = null;
+  }
+}
+
+function showPhotoPreview(source) {
+  releasePhotoPreview();
+  photoPreview.src = source;
+  photoPreview.hidden = false;
+  photoPlaceholder.hidden = true;
+  changePhotoButton.textContent = "Change photo";
+  removePhotoButton.hidden = false;
+  previewObjectUrl = source;
+}
+
+function clearPhotoPreview() {
+  releasePhotoPreview();
+  photoPreview.removeAttribute("src");
+  photoPreview.hidden = true;
+  photoPlaceholder.hidden = false;
+  changePhotoButton.textContent = "Choose photo";
+  removePhotoButton.hidden = true;
+  photoStatus.textContent =
+    "Choose a clear, recent face photo. JPG, PNG, or WebP, up to 5 MB.";
+}
+
+changePhotoButton.addEventListener("click", () => {
+  photoInput.value = "";
+  photoInput.click();
+});
+
+photoInput.addEventListener("change", () => {
+  const file = photoInput.files?.[0];
+  if (!file) {
+    return;
+  }
+
+  if (!allowedPhotoTypes.has(file.type)) {
+    photoInput.value = "";
+    showMessage("Choose a JPG, PNG, or WebP image.", true);
+    return;
+  }
+  if (file.size === 0 || file.size > maxPhotoSize) {
+    photoInput.value = "";
+    showMessage("Choose a non-empty photo that is 5 MB or smaller.", true);
+    return;
+  }
+
+  selectedPhoto = file;
+  showPhotoPreview(URL.createObjectURL(file));
+  photoStatus.textContent = `${file.name} is ready to save with your registration.`;
+  showMessage("", false);
+});
+
+removePhotoButton.addEventListener("click", () => {
+  selectedPhoto = null;
+  photoInput.value = "";
+  clearPhotoPreview();
+  showMessage("Add a clear face photo before submitting.", false);
+  changePhotoButton.focus();
+});
+
+membershipForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+
+  if (!membershipForm.reportValidity()) {
+    return;
+  }
+  if (!selectedPhoto) {
+    showMessage("Add a clear face photo before submitting.", true);
+    changePhotoButton.focus();
+    return;
+  }
+  if (!supabaseClient) {
+    showMessage(
+      "Registration saving is not configured. Your information was not sent; please contact the administrator.",
+      true,
+    );
+    return;
+  }
+
+  membershipSubmit.disabled = true;
+  changePhotoButton.disabled = true;
+  removePhotoButton.disabled = true;
+  showMessage("Saving your registration and photo...", false);
+
+  const extensionByType = {
+    "image/jpeg": "jpg",
+    "image/png": "png",
+    "image/webp": "webp",
+  };
+  const photoToUpload = selectedPhoto;
+  let photoPath;
+  let photoUploaded = false;
+
+  try {
+    const registrationId = crypto.randomUUID();
+    photoPath =
+      `${registrationId}/face.${extensionByType[photoToUpload.type]}`;
+    const { error: uploadError } = await supabaseClient.storage
+      .from(storageBucket)
+      .upload(photoPath, photoToUpload, {
+        cacheControl: "3600",
+        contentType: photoToUpload.type,
+        upsert: false,
+      });
+
+    if (uploadError) {
+      throw uploadError;
+    }
+    photoUploaded = true;
+
+    const registration = {
+      id: registrationId,
+      full_name: document.querySelector("#full-name").value.trim(),
+      email: document.querySelector("#email").value.trim(),
+      country: document.querySelector("#country").value.trim(),
+      education_level: document.querySelector("#education-level").value,
+      membership_type: document.querySelector("#membership-type").value,
+      participation_area: document.querySelector("#participation-area").value.trim(),
+      phone: document.querySelector("#phone").value.trim() || null,
+      emergency_contact_name:
+        document.querySelector("#emergency-contact-name").value.trim(),
+      emergency_contact_phone:
+        document.querySelector("#emergency-contact-phone").value.trim(),
+      additional_notes: document.querySelector("#message").value.trim() || null,
+      photo_path: photoPath,
+      consent_at: new Date().toISOString(),
+    };
+
+    const { error: saveError } = await supabaseClient
+      .from(tableName)
+      .insert(registration);
+
+    if (saveError) {
+      throw saveError;
+    }
+
+    membershipForm.hidden = true;
+    membershipHeading.hidden = true;
+    registrationSuccess.hidden = false;
+    registrationSuccess.focus();
+  } catch (error) {
+    if (photoUploaded) {
+      try {
+        const { error: cleanupError } = await supabaseClient.storage
+          .from(storageBucket)
+          .remove([photoPath]);
+        if (cleanupError) {
+          throw cleanupError;
+        }
+      } catch (cleanupError) {
+        showMessage(
+          `Registration could not be saved (${error.message}); photo cleanup also failed (${cleanupError.message}).`,
+          true,
+        );
+        return;
+      }
+    }
+
+    showMessage(`Could not save your registration: ${error.message}`, true);
+  } finally {
+    membershipSubmit.disabled = false;
+    changePhotoButton.disabled = false;
+    removePhotoButton.disabled = false;
+  }
+});
+
+const authConfig = window.MEMBERSHIP_AUTH_CONFIG;
+if (!authConfig?.url || !authConfig?.publicKey) {
+  showMessage(
+    "Registration saving is not configured yet. Ask the administrator to set up Supabase.",
+    true,
+  );
+} else if (!window.supabase?.createClient) {
+  showMessage(
+    "The registration service could not be loaded. Check your internet connection and reload.",
+    true,
+  );
+} else {
+  try {
+      supabaseClient = window.supabase.createClient(
+        authConfig.url,
+        authConfig.publicKey,
+        {
+          auth: {
+            persistSession: false,
+            autoRefreshToken: false,
+            detectSessionInUrl: false,
+          },
+        },
+      );
+  } catch (error) {
+    showMessage(`Registration setup is invalid: ${error.message}`, true);
+  }
+}

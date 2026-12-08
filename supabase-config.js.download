@@ -1,0 +1,6 @@
+window.MEMBERSHIP_AUTH_CONFIG = {
+  // Run membership-setup.sql in your Supabase project's SQL Editor before use.
+  // Use the publishable key from your Supabase project; never use a service-role key here.
+  url: "",
+  publicKey: "",
+};
